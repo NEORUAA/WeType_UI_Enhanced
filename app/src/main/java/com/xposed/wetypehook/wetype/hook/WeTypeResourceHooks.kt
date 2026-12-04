@@ -94,7 +94,7 @@ internal object WeTypeResourceHooks {
     )
     private val restoringLogoDrawable = ThreadLocal.withInitial { false }
     private var toolbarLogoContainerId: Int? = null
-    private var colorOsToolbarContainerId: Int? = null
+    private var toolbarContainerIds: Set<Int> = emptySet()
     private val toolbarContours = WeakHashMap<View, ToolbarContour>()
     private val candidateItemRootBaseLeftPaddingPx = Collections.synchronizedMap(
         WeakHashMap<Any, Int>()
@@ -790,21 +790,25 @@ internal object WeTypeResourceHooks {
     }
 
     fun reconcileCurrentKeyboardLogos(rootViews: Collection<View>) {
+        val idClass = loadClassOrNull(WETYPE_ID_R_CLASS)
         val logoIvId = runCatching {
-            loadClassOrNull(WETYPE_ID_R_CLASS)?.getField("logo_iv")?.getInt(null)
-        }.getOrNull() ?: return
-        val candidatePinyinContainerId = runCatching {
-            loadClassOrNull(WETYPE_ID_R_CLASS)
-                ?.getField(CANDIDATE_PINYIN_CONTAINER_ID_NAME)
-                ?.getInt(null)
+            idClass?.getField("logo_iv")?.getInt(null)
         }.getOrNull()
+        val candidatePinyinContainerId = runCatching {
+            idClass?.getField(CANDIDATE_PINYIN_CONTAINER_ID_NAME)?.getInt(null)
+        }.getOrNull()
+        val activeToolbarIds = toolbarContainerIds
         rootViews.forEach { rootView ->
             forEachView(rootView) { view ->
                 if (view.id == candidatePinyinContainerId) {
                     applyCandidatePinyinLeftMargin(view)
                     ensureCandidatePinyinMarginSync(view)
                 }
-                if (view.id == colorOsToolbarContainerId) ensureToolbarContour(view)
+                if (view.id in activeToolbarIds) {
+                    applyToolbarIconBackgroundOpacity(view)
+                    if (WeTypeColorOsMaterial.isSupported) ensureToolbarContour(view)
+                }
+                if (logoIvId == null) return@forEachView
                 val imageView = view as? ImageView ?: return@forEachView
                 if (imageView.id != logoIvId || imageView.drawable is WeTypeIconDrawable) {
                     return@forEachView
@@ -822,6 +826,30 @@ internal object WeTypeResourceHooks {
         }
     }
 
+    internal fun reconcileToolbarIconBackgrounds(rootView: View) {
+        val activeToolbarIds = toolbarContainerIds
+        if (activeToolbarIds.isEmpty()) return
+        forEachView(rootView) { view ->
+            if (view.id in activeToolbarIds) {
+                applyToolbarIconBackgroundOpacity(view)
+                if (WeTypeColorOsMaterial.isSupported) ensureToolbarContour(view)
+            }
+        }
+    }
+
+    private fun applyToolbarIconBackgroundOpacity(view: View) {
+        val background = view.background ?: return
+        val targetAlpha = WeTypeSettings.getToolbarIconBgOpacityXposed(view.resources)
+        val mutated = background.mutate()
+        if (mutated !== background) {
+            view.background = mutated
+        }
+        if (mutated.alpha != targetAlpha) {
+            mutated.alpha = targetAlpha
+            view.invalidate()
+        }
+    }
+
     private inline fun forEachView(rootView: View, action: (View) -> Unit) {
         val pending = java.util.ArrayDeque<View>()
         pending.add(rootView)
@@ -834,35 +862,43 @@ internal object WeTypeResourceHooks {
         }
     }
 
+    private fun resolveToolbarContainerIds(): Set<Int> {
+        val sClass = loadClassOrNull(WETYPE_ID_R_CLASS) ?: return emptySet()
+        return listOf(
+            "custom_toolbar_item_container_view",
+            "custom_toolbar_item_inter_container_view"
+        ).mapNotNull { fieldName ->
+            runCatching { sClass.getField(fieldName).getInt(null) }.getOrNull()
+        }.toSet()
+    }
+
     fun hookToolbarIconBackground() {
         runCatching {
-            val sClass = loadClassOrNull("com.tencent.wetype.plugin.hld.s") ?: return
-            val containerId = sClass.getField("custom_toolbar_item_container_view").getInt(null)
+            val containerIds = resolveToolbarContainerIds().takeIf { it.isNotEmpty() } ?: return
+            toolbarContainerIds = containerIds
+
+            fun applyBackgroundOpacity(param: com.xposed.wetypehook.xposed.MethodHookParam) {
+                val view = param.thisObject as? View ?: return
+                if (view.id !in containerIds) return
+                val drawable = param[0] as? Drawable ?: return
+                val mutated = drawable.mutate()
+                mutated.alpha = WeTypeSettings.getToolbarIconBgOpacityXposed(view.resources)
+                param[0] = mutated
+            }
 
             View::class.java.getMethod(
                 "setBackground",
                 Drawable::class.java
-            ).hookBefore { param ->
-                val view = param.thisObject as? View ?: return@hookBefore
-                if (view.id != containerId) return@hookBefore
-                val drawable = param[0] as? Drawable ?: return@hookBefore
-                drawable.alpha = WeTypeSettings.getToolbarIconBgOpacityXposed()
-            }
+            ).hookBefore(::applyBackgroundOpacity)
             val setBackgroundDrawable = View::class.java.getMethod(
                 "setBackgroundDrawable",
                 Drawable::class.java
             )
-            setBackgroundDrawable.hookBefore { param ->
-                val view = param.thisObject as? View ?: return@hookBefore
-                if (view.id != containerId) return@hookBefore
-                val drawable = param[0] as? Drawable ?: return@hookBefore
-                drawable.alpha = WeTypeSettings.getToolbarIconBgOpacityXposed()
-            }
+            setBackgroundDrawable.hookBefore(::applyBackgroundOpacity)
             if (WeTypeColorOsMaterial.isSupported) {
-                colorOsToolbarContainerId = containerId
                 setBackgroundDrawable.hookAfter { param ->
                     val view = param.thisObject as? View ?: return@hookAfter
-                    if (view.id == containerId) ensureToolbarContour(view)
+                    if (view.id in containerIds) ensureToolbarContour(view)
                 }
             }
             Log.i("Success: Hook WeType toolbar icon background")
@@ -1157,6 +1193,8 @@ internal object WeTypeResourceHooks {
         synchronized(appearanceColorParamsLock) {
             appearanceColorCache = null
         }
+        toolbarLogoContainerId = null
+        toolbarContainerIds = emptySet()
         candidateMarginInsetWriteDepth.remove()
         hsvScratchThreadLocal.remove()
     }
