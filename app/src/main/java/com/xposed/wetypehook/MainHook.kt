@@ -25,6 +25,7 @@ import android.widget.PopupWindow
 import com.xposed.wetypehook.wetype.hook.WeTypeResourceHooks
 import com.xposed.wetypehook.wetype.hook.WeTypeKeyboardSymbols
 import com.xposed.wetypehook.wetype.hook.WeTypeKeyboardCorners
+import com.xposed.wetypehook.wetype.hook.WeTypeSkinBuildContext
 import com.xposed.wetypehook.wetype.hook.WeTypeThemeMode
 import com.xposed.wetypehook.wetype.hook.WeTypeUpdateHooks
 import com.xposed.wetypehook.wetype.hook.WeTypeWindowHooks
@@ -337,7 +338,10 @@ class MainHook : XposedModule() {
         HookEnvironment.withHookScope("wetype.keyboard-symbols") {
             WeTypeKeyboardSymbols.hook(::getModuleAssetManager)
         }
-        HookEnvironment.withHookScope("wetype.colors") { hookWeTypeTransparentColors() }
+        HookEnvironment.withHookScope("wetype.colors") {
+            WeTypeSkinBuildContext.install()
+            hookWeTypeTransparentColors()
+        }
         HookEnvironment.withHookScope("wetype.overlay-underlay") { WeTypeWindowHooks.hookTransparentOverlayUnderlay() }
         HookEnvironment.withHookScope("wetype.self-draw-colors") { hookWeTypeSelfDrawKeyColors() }
         HookEnvironment.withHookScope("wetype.key-corner") { hookWeTypeKeyboardKeyCorner() }
