@@ -173,6 +173,7 @@ internal object WeTypeFloatingBackgrounds {
                 root.addOnAttachStateChangeListener(listener)
             }
         }
+        WeTypeOverlayCompositor.registerWindow(content)
         val observer = root.viewTreeObserver
         if (observer.isAlive && frame.observer?.get() !== observer) {
             removePreDrawListener(frame, observer)
@@ -403,6 +404,12 @@ internal object WeTypeFloatingBackgrounds {
             }
         }
         frame.suppressedBackgrounds.clear()
+        frame.contentReference.get()?.let { content ->
+            runCatching { WeTypeOverlayCompositor.removeWindow(content) }.onFailure {
+                Log.i("Failed: Remove WeType floating overlay compositor")
+                Log.i(it)
+            }
+        }
         runCatching { removeBackground?.invoke(root) }.onFailure {
             Log.i("Failed: Remove WeType floating material")
             Log.i(it)
