@@ -173,6 +173,7 @@ internal object WeTypeFloatingBackgrounds {
                 root.addOnAttachStateChangeListener(listener)
             }
         }
+        WeTypeResourceHooks.reconcileToolbarIconBackgrounds(content)
         val observer = root.viewTreeObserver
         if (observer.isAlive && frame.observer?.get() !== observer) {
             removePreDrawListener(frame, observer)
