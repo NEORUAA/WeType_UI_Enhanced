@@ -17,20 +17,6 @@ internal data class WeTypeCornerRadii(
     val bottomRight: Float,
     val bottomLeft: Float
 ) {
-    fun inset(amount: Float): WeTypeCornerRadii = WeTypeCornerRadii(
-        topLeft = (topLeft - amount).coerceAtLeast(0f),
-        topRight = (topRight - amount).coerceAtLeast(0f),
-        bottomRight = (bottomRight - amount).coerceAtLeast(0f),
-        bottomLeft = (bottomLeft - amount).coerceAtLeast(0f)
-    )
-
-    fun outset(amount: Float): WeTypeCornerRadii = WeTypeCornerRadii(
-        topLeft = topLeft + amount,
-        topRight = topRight + amount,
-        bottomRight = bottomRight + amount,
-        bottomLeft = bottomLeft + amount
-    )
-
     fun maxRadius(): Float = maxOf(topLeft, topRight, bottomRight, bottomLeft)
 
     fun toArray(): FloatArray = floatArrayOf(

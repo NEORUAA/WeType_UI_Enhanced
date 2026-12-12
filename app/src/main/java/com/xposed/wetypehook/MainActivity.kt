@@ -5,9 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
@@ -73,6 +70,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
@@ -82,7 +81,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -102,7 +100,8 @@ import com.xposed.wetypehook.ui.TabRowWithContour
 import com.xposed.wetypehook.wetype.graphics.WeTypeHyperMaterial
 import com.xposed.wetypehook.wetype.graphics.SfSymbols
 import com.xposed.wetypehook.wetype.graphics.SvgPathImporter
-import com.xposed.wetypehook.wetype.graphics.WeTypeBloomStrokeDrawable
+import com.xposed.wetypehook.wetype.graphics.WeTypeGlassHighlight
+import com.xposed.wetypehook.wetype.graphics.WeTypeGlassMaterial
 import com.xposed.wetypehook.wetype.graphics.WeTypeColorOsMaterial
 import com.xposed.wetypehook.wetype.graphics.WeTypeCornerRadii
 import com.xposed.wetypehook.wetype.graphics.createWeTypeContinuousRoundedPath
@@ -1209,16 +1208,25 @@ private fun PreviewCard(
     val context = LocalContext.current
     val colorOsBlurActive = colorOsEffects?.blur == true
     val colorOsStrokeActive = colorOsEffects?.stroke == true
+    val density = LocalDensity.current
+    val systemBackgroundActive = hyperMaterialEnabled || colorOsBlurActive
+    val material = remember(systemBackgroundActive, isDark, color, blurRadius, density) {
+        if (systemBackgroundActive) null else WeTypeGlassMaterial(isDark, color, blurRadius, density.density)
+    }
+    val previewEffect = remember(systemBackgroundActive, isDark, blurRadius, density) {
+        material?.previewEffect()?.asComposeRenderEffect()
+    }
     val displayColor = when {
         colorOsBlurActive -> WeTypeColorOsMaterial.backgroundTint(isDark)
         hyperMaterialEnabled && glassOverrides.glass == null -> WeTypeHyperMaterial.fallbackColor(isDark)
+        material != null -> material.referenceColor
         else -> color
     }
-    val systemBackgroundActive = hyperMaterialEnabled || colorOsBlurActive
-    val previewBlur = if (colorOsBlurActive) {
-        with(LocalDensity.current) { WeTypeColorOsMaterial.BACKGROUND_BLUR_RADIUS.toDp() }
-    } else {
-        (blurRadius / 3f).coerceAtLeast(0f).dp
+    val previewBlur = when {
+        colorOsBlurActive -> Modifier.blur(with(density) { WeTypeColorOsMaterial.BACKGROUND_BLUR_RADIUS.toDp() })
+        previewEffect != null -> Modifier.graphicsLayer { renderEffect = previewEffect }
+        material != null -> Modifier.blur(with(density) { material.previewRadius.toDp() })
+        else -> Modifier
     }
     val keyboardFontFamily = remember(context) {
         val hostAssets = runCatching {
@@ -1232,7 +1240,7 @@ private fun PreviewCard(
     val previewCornerValue = cornerRadius.coerceIn(0, WeTypeSettings.MAX_CORNER_RADIUS)
     val previewCorner = previewCornerValue.dp
     val previewMinHeight = maxOf(88.dp, (previewCornerValue * 2).dp)
-    val previewShape = ContinuousRoundedRectangle(
+    val previewShape = createWeTypeContinuousRoundedShape(
         topStart = CornerSize(previewCorner),
         topEnd = CornerSize(previewCorner),
         bottomEnd = CornerSize(0.dp),
@@ -1277,14 +1285,6 @@ private fun PreviewCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = previewMinHeight)
-                    .weTypePreviewBloom(
-                        color = color,
-                        cornerRadius = previewCorner,
-                        edgeHighlightEnabled = edgeHighlightEnabled && !systemBackgroundActive,
-                        edgeHighlightIntensity = edgeHighlightIntensity,
-                        isDark = isDark
-                    )
-                    .clip(previewShape)
             ) {
                 if (hyperMaterialEnabled) {
                     HyperMaterialPreview(
@@ -1292,26 +1292,40 @@ private fun PreviewCard(
                         tintColor = color,
                         isDark = isDark,
                         cornerRadius = cornerRadius,
-                        modifier = Modifier.matchParentSize()
+                        modifier = Modifier.matchParentSize().clip(previewShape)
                     )
                 } else {
-                    Image(
-                        painter = painterResource(R.drawable.natural_texture_004),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .matchParentSize()
-                            .blur(previewBlur)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(ComposeColor(displayColor))
-                    )
+                    Box(Modifier.matchParentSize().clip(previewShape)) {
+                        Image(
+                            painter = painterResource(R.drawable.natural_texture_004),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize().then(previewBlur)
+                        )
+                        val coating = when {
+                            material == null -> displayColor
+                            previewEffect != null -> material.coating
+                            else -> material.fallbackTint
+                        }
+                        Box(Modifier.matchParentSize().background(ComposeColor(coating)))
+                    }
+                    if (material != null && edgeHighlightEnabled && edgeHighlightIntensity > 0) {
+                        val radius = with(density) { previewCorner.toPx() }
+                        val corners = remember(radius) { WeTypeCornerRadii(radius, radius, 0f, 0f) }
+                        val highlight = remember {
+                            WeTypeGlassHighlight(material, corners, edgeHighlightIntensity, localBackdrop = true)
+                        }
+                        Box(Modifier.matchParentSize().drawWithCache {
+                            highlight.updateStyle(material, corners, edgeHighlightIntensity)
+                            highlight.setBounds(0, 0, size.width.roundToInt(), size.height.roundToInt())
+                            onDrawBehind { drawIntoCanvas { highlight.draw(it.nativeCanvas) } }
+                        })
+                    }
                 }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(previewShape)
                         .padding(20.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1627,78 +1641,6 @@ private class HyperMaterialPreviewLayout(context: Context, overrides: GlassMater
     }
 }
 
-
-@Composable
-private fun Modifier.weTypePreviewBloom(
-    color: Int,
-    cornerRadius: androidx.compose.ui.unit.Dp,
-    edgeHighlightEnabled: Boolean,
-    edgeHighlightIntensity: Int,
-    isDark: Boolean
-): Modifier {
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val configuration = LocalConfiguration.current
-    val previewContext = remember(context, configuration, isDark) {
-        createPreviewContext(context, isDark)
-    }
-    val cornerRadiusPx = with(density) { cornerRadius.toPx() }
-    val previewCornerRadii = remember(cornerRadiusPx) {
-        WeTypeCornerRadii(cornerRadiusPx, cornerRadiusPx, 0f, 0f)
-    }
-    // Color/intensity changes reuse the expensive shadow paths and blur filters.
-    val bloomDrawable = remember(previewContext, previewCornerRadii) {
-        WeTypeBloomStrokeDrawable(previewContext, previewCornerRadii, color, edgeHighlightIntensity / 100f)
-    }
-    val bloomModifier = remember(
-        bloomDrawable, color, edgeHighlightEnabled, edgeHighlightIntensity
-    ) {
-        Modifier.drawWithCache {
-            val widthPx = size.width.roundToInt()
-            val heightPx = size.height.roundToInt()
-            // The bloom overlay relies on clipPath + BlurMaskFilter + Path.op, which are not reliably
-            // supported on Compose's hardware-accelerated recording canvas and crash the preview. Render
-            // it once into an offscreen software bitmap (which supports every operation) and blit the
-            // result, keeping the preview pixel-accurate.
-            val overlayBitmap = if (edgeHighlightEnabled && widthPx > 0 && heightPx > 0) {
-                runCatching {
-                    bloomDrawable.updateStyle(color, edgeHighlightIntensity / 100f)
-                    bloomDrawable.setBounds(0, 0, widthPx, heightPx)
-                    val clipPath = createWeTypeContinuousRoundedPath(
-                        width = widthPx.toFloat(),
-                        height = heightPx.toFloat(),
-                        cornerRadii = previewCornerRadii
-                    )
-                    Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888).also { bitmap ->
-                        val bitmapCanvas = Canvas(bitmap)
-                        bitmapCanvas.clipPath(clipPath)
-                        bloomDrawable.draw(bitmapCanvas)
-                    }
-                }.getOrNull()
-            } else {
-                null
-            }
-
-            onDrawWithContent {
-                drawContent()
-                val bitmap = overlayBitmap ?: return@onDrawWithContent
-                drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawBitmap(bitmap, 0f, 0f, null)
-                }
-            }
-        }
-    }
-    return this.then(bloomModifier)
-}
-
-private fun createPreviewContext(baseContext: Context, isDark: Boolean): Context {
-    val configuration = Configuration(baseContext.resources.configuration).apply {
-        uiMode =
-            (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
-                if (isDark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
-    }
-    return baseContext.createConfigurationContext(configuration)
-}
 
 @Composable
 private fun IconShapePreferenceItem(

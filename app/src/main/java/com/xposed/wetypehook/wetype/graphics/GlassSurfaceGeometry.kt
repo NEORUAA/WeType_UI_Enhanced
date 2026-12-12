@@ -2,6 +2,12 @@ package com.xposed.wetypehook.wetype.graphics
 
 import kotlin.math.ceil
 
+internal const val GLASS_SHADOW_RADIUS_DP = 24f
+internal const val GLASS_SHADOW_OFFSET_DP = 8f
+
+internal fun glassLightingOutset(density: Float): Int =
+    ceil((2f * GLASS_SHADOW_RADIUS_DP + GLASS_SHADOW_OFFSET_DP) * density + 1f).toInt()
+
 internal data class GlassSurfaceGeometry(
     val width: Int,
     val height: Int,

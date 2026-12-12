@@ -10,6 +10,7 @@ import android.graphics.SurfaceTexture
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
@@ -32,10 +33,12 @@ import com.xposed.wetypehook.xposed.hookBefore
 import com.xposed.wetypehook.xposed.invokeMethodAs
 import com.xposed.wetypehook.xposed.loadClassOrNull
 import com.xposed.wetypehook.wetype.graphics.WeTypeHyperMaterial
-import com.xposed.wetypehook.wetype.graphics.WeTypeBloomStrokeDrawable
+import com.xposed.wetypehook.wetype.graphics.WeTypeGlassHighlight
+import com.xposed.wetypehook.wetype.graphics.WeTypeGlassMaterial
 import com.xposed.wetypehook.wetype.graphics.WeTypeColorOsMaterial
 import com.xposed.wetypehook.wetype.graphics.WeTypeCornerRadii
 import com.xposed.wetypehook.wetype.graphics.createWeTypeContinuousRoundedPath
+import com.xposed.wetypehook.wetype.graphics.glassLightingOutset
 import com.xposed.wetypehook.wetype.settings.GlassMaterialOverrides
 import com.xposed.wetypehook.wetype.settings.WeTypeSettings
 import java.lang.ref.WeakReference
@@ -95,6 +98,7 @@ internal object WeTypeWindowHooks {
     private data class WeTypeWindowState(
         var windowVisible: Boolean = false,
         var backgroundCarrier: View? = null,
+        var glassLighting: View? = null,
         var carrierOverrides: GlassMaterialOverrides = GlassMaterialOverrides(),
         var hyperMaterial: WeTypeHyperMaterial? = null,
         var stopMaterialObserver: (() -> Unit)? = null,
@@ -806,6 +810,25 @@ internal object WeTypeWindowHooks {
         if (carrier.background == null || state.backgroundStyle != style || state.backgroundViewRoot !== viewRoot) {
             applyContinuousCornerOutline(carrier, cornerRadii)
             val material = checkNotNull(state.hyperMaterial)
+            val glass = if (!style.hyperMaterialEnabled && !style.colorOsBlurEnabled) {
+                WeTypeGlassMaterial(isDark, style.color, style.blurRadius, style.density)
+            } else null
+            if (glass != null && style.edgeHighlightEnabled && style.edgeHighlightIntensity > 0) {
+                val lighting = state.glassLighting ?: View(context).apply {
+                    isClickable = false
+                    isFocusable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }.also {
+                    parent.addView(it, parent.indexOfChild(carrier) + 1, FrameLayout.LayoutParams(0, 0))
+                    state.glassLighting = it
+                }
+                lighting.background = InsetDrawable(
+                    WeTypeGlassHighlight(glass, cornerRadii, style.edgeHighlightIntensity),
+                    glassLightingOutset(style.density)
+                )
+            } else {
+                removeGlassLighting(state)
+            }
             if (style.hyperMaterialEnabled) {
                 // Native blur admission belongs to the window attachment. Ordinary
                 // hide/show reuses it; a new ViewRoot must configure it again.
@@ -823,7 +846,7 @@ internal object WeTypeWindowHooks {
                 carrier.background = if (style.colorOsBlurEnabled) {
                     WeTypeColorOsMaterial.createBackground(carrier, isDark, cornerRadii)
                         ?: createTintDrawable(WeTypeColorOsMaterial.backgroundTint(isDark), cornerRadii)
-                } else createBackgroundDrawable(carrier, context, style)
+                } else createBackgroundDrawable(carrier, checkNotNull(glass), cornerRadii)
             }
             state.backgroundStyle = style
             state.backgroundViewRoot = viewRoot
@@ -833,8 +856,7 @@ internal object WeTypeWindowHooks {
         // This decorative child keeps a zero-height layout spec. Its rendered bounds must
         // not feed back into the IME's measurement or the app-facing inset calculation.
         state.backgroundBounds.set(left, top, left + width, top + height)
-        layoutBackgroundCarrier(carrier, state.backgroundBounds)
-        if (style.hyperMaterialEnabled) state.hyperMaterial?.updateGeometry(cornerRadii)
+        layoutBackgroundLayers(carrier, state, style)
     }
 
     private fun invalidateColorOsKeys(view: View) {
@@ -851,17 +873,25 @@ internal object WeTypeWindowHooks {
         if (!carrier.isAttachedToWindow || carrier.visibility != View.VISIBLE ||
             carrier.parent !== state.backgroundDecorView?.get() || state.backgroundBounds.isEmpty
         ) return
+        layoutBackgroundLayers(carrier, state, style)
+    }
+
+    private fun layoutBackgroundLayers(carrier: View, state: WeTypeWindowState, style: BackgroundStyle) {
         layoutBackgroundCarrier(carrier, state.backgroundBounds)
+        state.glassLighting?.let { lighting ->
+            layoutBackgroundCarrier(lighting, state.backgroundBounds, glassLightingOutset(style.density))
+            lighting.visibility = carrier.visibility
+        }
         // The glass child and shadow sibling have zero-sized layout specs too.
         // updateGeometry restores their bounds while retaining its shader/style caches.
         if (style.hyperMaterialEnabled) state.hyperMaterial?.updateGeometry(style.cornerRadii)
     }
 
-    private fun layoutBackgroundCarrier(carrier: View, bounds: Rect) {
-        val width = bounds.width()
-        val height = bounds.height()
-        val left = bounds.left
-        val top = bounds.top
+    private fun layoutBackgroundCarrier(carrier: View, bounds: Rect, outset: Int = 0) {
+        val width = bounds.width() + outset * 2
+        val height = bounds.height() + outset * 2
+        val left = bounds.left - outset
+        val top = bounds.top - outset
         if (carrier.width != width || carrier.height != height || carrier.left != left || carrier.top != top) {
             carrier.measure(
                 View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -882,6 +912,7 @@ internal object WeTypeWindowHooks {
         if (existing != null) return existing
 
         state.backgroundCarrier?.let { oldCarrier ->
+            removeGlassLighting(state)
             clearStartupFill(state)
             state.hyperMaterial?.clear()
             (oldCarrier.parent as? ViewGroup)?.removeView(oldCarrier)
@@ -954,6 +985,7 @@ internal object WeTypeWindowHooks {
         restoreColorOsNavigationAppearance(state)
         val carrier = state.backgroundCarrier ?: return
         carrier.visibility = View.INVISIBLE
+        state.glassLighting?.visibility = View.INVISIBLE
         if (state.backgroundStyle?.hyperMaterialEnabled == true) {
             state.hyperMaterial?.clear()
             state.backgroundStyle = null
@@ -963,8 +995,15 @@ internal object WeTypeWindowHooks {
         state.backgroundStyleDirty = true
     }
 
+    private fun removeGlassLighting(state: WeTypeWindowState) {
+        val lighting = state.glassLighting ?: return
+        (lighting.parent as? ViewGroup)?.removeView(lighting)
+        state.glassLighting = null
+    }
+
     private fun removeBackgroundCarrier(state: WeTypeWindowState) {
         cancelBackgroundTextureWait(state)
+        removeGlassLighting(state)
         state.stopMaterialObserver?.invoke()
         state.stopMaterialObserver = null
         state.hyperMaterial?.clear()
@@ -991,26 +1030,17 @@ internal object WeTypeWindowHooks {
         state.originalWindowBlurRadius = null
     }
 
-    private fun createBackgroundDrawable(targetView: View, context: Context, style: BackgroundStyle): Drawable {
-        val (color, blurRadius, edgeHighlightEnabled, edgeHighlightIntensity, cornerRadii) = style
-        val tintDrawable = createTintDrawable(color, cornerRadii)
-        val blurDrawable = createInternalBackgroundBlurDrawable(targetView, blurRadius, cornerRadii)
-        val layers = buildList {
-            blurDrawable?.also(::add)
-            add(tintDrawable)
-            if (edgeHighlightEnabled) {
-                add(
-                    WeTypeBloomStrokeDrawable(
-                        context = context,
-                        cornerRadii = cornerRadii,
-                        surfaceColor = color,
-                        intensityScale = edgeHighlightIntensity / 100f,
-                        darkMode = style.nightMode == Configuration.UI_MODE_NIGHT_YES
-                    )
-                )
-            }
-        }
-        return if (layers.size == 1) layers.first() else android.graphics.drawable.LayerDrawable(layers.toTypedArray())
+    private fun createBackgroundDrawable(
+        targetView: View,
+        material: WeTypeGlassMaterial,
+        corners: WeTypeCornerRadii
+    ): Drawable {
+        val blurDrawable = if (material.windowRadius > 0) {
+            createInternalBackgroundBlurDrawable(targetView, material.windowRadius, corners)
+        } else null
+        val tinted = blurDrawable != null && material.applyWindowFilter(blurDrawable)
+        val tint = createTintDrawable(if (tinted) material.coating else material.fallbackTint, corners)
+        return if (blurDrawable == null) tint else android.graphics.drawable.LayerDrawable(arrayOf(blurDrawable, tint))
     }
 
     private fun createInternalBackgroundBlurDrawable(targetView: View, blurRadius: Int, cornerRadii: WeTypeCornerRadii): Drawable? {
@@ -1029,8 +1059,8 @@ internal object WeTypeWindowHooks {
                 blurDrawable,
                 cornerRadii.topLeft,
                 cornerRadii.topRight,
-                cornerRadii.bottomRight,
-                cornerRadii.bottomLeft
+                cornerRadii.bottomLeft,
+                cornerRadii.bottomRight
             )
         }.recoverCatching {
             blurDrawable.javaClass.getMethod("setCornerRadius", Float::class.javaPrimitiveType)

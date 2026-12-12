@@ -11,3 +11,14 @@ Apple retains all rights in this SF Pro font. It remains subject to
 Apple's terms and is not relicensed under this project's AGPL license.
 It must not be extracted or redistributed separately; public distribution of builds
 requires a fresh review of Apple's font license terms.
+
+Glasmio
+-------
+Copyright 2026 NEORUAA. Licensed under the Apache License, Version 2.0.
+https://github.com/NEORUAA/Glasmio
+https://www.apache.org/licenses/LICENSE-2.0
+
+WeTypeGlassMaterial and WeTypeGlassHighlight adapt the Regular Large tinted
+face, continuous boundary, key and fill lights, exterior shadow, inner ring
+and vibrant color matrix for an Android IME window. The window uses compositor
+blend modes or a neutral overlay. The preview filters its local texture directly.
