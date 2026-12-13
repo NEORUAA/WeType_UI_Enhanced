@@ -60,8 +60,13 @@ internal object WeTypeResourceHooks {
     private const val CANDIDATE_VIEW_CLASS =
         "com.tencent.wetype.plugin.hld.candidate.ImeCandidateView"
     private const val CANDIDATE_PINYIN_CONTAINER_ID_NAME = "strike_container_rl"
+    private data class TypedArrayThemeRecord(
+        val attrIds: IntArray,
+        val theme: WeakReference<Resources.Theme>
+    )
+
     private val typedArrayAttributeCache = Collections.synchronizedMap(
-        WeakHashMap<TypedArray, IntArray>()
+        WeakHashMap<TypedArray, TypedArrayThemeRecord>()
     )
     private val resourcePackageCache = Collections.synchronizedMap(
         WeakHashMap<Resources, MutableMap<Int, Boolean>>()
@@ -116,7 +121,10 @@ internal object WeTypeResourceHooks {
     )
 
     @Volatile
-    private var appearanceColorCache: AppearanceColorCache? = null
+    private var lightAppearanceColorCache: AppearanceColorCache? = null
+
+    @Volatile
+    private var darkAppearanceColorCache: AppearanceColorCache? = null
 
     private data class AppearanceColorParams(
         val mode: WeTypeAppearanceColorMode,
@@ -271,7 +279,8 @@ internal object WeTypeResourceHooks {
                     val colorResId = param[0] as? Int ?: return@hookAfter
                     val resources = param.thisObject as? Resources ?: return@hookAfter
                     if (!shouldReplaceColor(resources, colorResId, resolvedStatic, resolvedDynamic)) return@hookAfter
-                    param.result = replaceColor(colorResId, param.result as Int, resolvedStatic, resolvedDynamic)
+                    val isDark = resolveColorDarkMode(resources = resources)
+                    param.result = replaceColor(colorResId, param.result as Int, resolvedStatic, resolvedDynamic, isDark)
                 }
             Resources::class.java.getMethod(
                 "getColor",
@@ -281,18 +290,22 @@ internal object WeTypeResourceHooks {
                 val colorResId = param[0] as? Int ?: return@hookAfter
                 val resources = param.thisObject as? Resources ?: return@hookAfter
                 if (!shouldReplaceColor(resources, colorResId, resolvedStatic, resolvedDynamic)) return@hookAfter
-                param.result = replaceColor(colorResId, param.result as Int, resolvedStatic, resolvedDynamic)
+                val theme = param[1] as? Resources.Theme
+                val isDark = resolveColorDarkMode(theme = theme, resources = resources)
+                param.result = replaceColor(colorResId, param.result as Int, resolvedStatic, resolvedDynamic, isDark)
             }
             Resources::class.java.getMethod("getColorStateList", Int::class.javaPrimitiveType)
                 .hookAfter { param ->
                     val colorResId = param[0] as? Int ?: return@hookAfter
                     val resources = param.thisObject as? Resources ?: return@hookAfter
                     if (!shouldReplaceColor(resources, colorResId, resolvedStatic, resolvedDynamic)) return@hookAfter
+                    val isDark = resolveColorDarkMode(resources = resources)
                     param.result = replaceColorStateList(
                         colorResId,
                         param.result as ColorStateList,
                         resolvedStatic,
-                        resolvedDynamic
+                        resolvedDynamic,
+                        isDark
                     )
                 }
             Resources::class.java.getMethod(
@@ -303,11 +316,14 @@ internal object WeTypeResourceHooks {
                 val colorResId = param[0] as? Int ?: return@hookAfter
                 val resources = param.thisObject as? Resources ?: return@hookAfter
                 if (!shouldReplaceColor(resources, colorResId, resolvedStatic, resolvedDynamic)) return@hookAfter
+                val theme = param[1] as? Resources.Theme
+                val isDark = resolveColorDarkMode(theme = theme, resources = resources)
                 param.result = replaceColorStateList(
                     colorResId,
                     param.result as ColorStateList,
                     resolvedStatic,
-                    resolvedDynamic
+                    resolvedDynamic,
+                    isDark
                 )
             }
             TypedArray::class.java.getMethod(
@@ -317,6 +333,11 @@ internal object WeTypeResourceHooks {
             ).hookAfter { param ->
                 val typedArray = param.thisObject as? TypedArray ?: return@hookAfter
                 val index = param[0] as? Int ?: return@hookAfter
+                val record = typedArrayAttributeCache[typedArray]
+                val isDark = resolveColorDarkMode(
+                    theme = record?.theme?.get(),
+                    resources = typedArray.resources
+                )
                 val colorResId = typedArray.getResourceId(index, 0)
                 if (colorResId != 0) {
                     if (!shouldReplaceColor(typedArray.resources, colorResId, resolvedStatic, resolvedDynamic)) return@hookAfter
@@ -324,15 +345,17 @@ internal object WeTypeResourceHooks {
                         colorResId,
                         param.result as Int,
                         resolvedStatic,
-                        resolvedDynamic
+                        resolvedDynamic,
+                        isDark
                     )
                     return@hookAfter
                 }
                 replaceThemeAttributeColor(
-                    typedArray,
+                    record,
                     index,
                     param.result as Int,
-                    resolvedThemeAttrs
+                    resolvedThemeAttrs,
+                    isDark
                 )?.also { param.result = it }
             }
             TypedArray::class.java.getMethod("getColorStateList", Int::class.javaPrimitiveType)
@@ -341,21 +364,28 @@ internal object WeTypeResourceHooks {
                     val index = param[0] as? Int ?: return@hookAfter
                     val colorResId = typedArray.getResourceId(index, 0)
                     val colorStateList = param.result as? ColorStateList ?: return@hookAfter
+                    val record = typedArrayAttributeCache[typedArray]
+                    val isDark = resolveColorDarkMode(
+                        theme = record?.theme?.get(),
+                        resources = typedArray.resources
+                    )
                     if (colorResId != 0) {
                         if (!shouldReplaceColor(typedArray.resources, colorResId, resolvedStatic, resolvedDynamic)) return@hookAfter
                         param.result = replaceColorStateList(
                             colorResId,
                             colorStateList,
                             resolvedStatic,
-                            resolvedDynamic
+                            resolvedDynamic,
+                            isDark
                         )
                         return@hookAfter
                     }
                     replaceThemeAttributeColor(
-                        typedArray,
+                        record,
                         index,
                         colorStateList.defaultColor,
-                        resolvedThemeAttrs
+                        resolvedThemeAttrs,
+                        isDark
                     )
                         ?.also { param.result = ColorStateList.valueOf(it) }
                 }
@@ -380,7 +410,12 @@ internal object WeTypeResourceHooks {
             val resources = param.thisObject as? Resources ?: return@hookAfter
             val outValue = param[1] as? TypedValue ?: return@hookAfter
             if (!shouldReplaceTypedValue(resources, outValue, resolvedStatic, resolvedDynamic)) return@hookAfter
-            replaceTypedValue(outValue, resolvedStatic, resolvedDynamic)
+            replaceTypedValue(
+                outValue,
+                resolvedStatic,
+                resolvedDynamic,
+                resolveColorDarkMode(resources = resources)
+            )
         }
         runCatching {
             Resources::class.java.getMethod(
@@ -393,7 +428,12 @@ internal object WeTypeResourceHooks {
                 val resources = param.thisObject as? Resources ?: return@hookAfter
                 val outValue = param[2] as? TypedValue ?: return@hookAfter
                 if (!shouldReplaceTypedValue(resources, outValue, resolvedStatic, resolvedDynamic)) return@hookAfter
-                replaceTypedValue(outValue, resolvedStatic, resolvedDynamic)
+                replaceTypedValue(
+                    outValue,
+                    resolvedStatic,
+                    resolvedDynamic,
+                    resolveColorDarkMode(resources = resources)
+                )
             }
         }
         TypedArray::class.java.getMethod(
@@ -405,14 +445,26 @@ internal object WeTypeResourceHooks {
             val typedArray = param.thisObject as? TypedArray ?: return@hookAfter
             val outValue = param[1] as? TypedValue ?: return@hookAfter
             if (!shouldReplaceTypedValue(typedArray.resources, outValue, resolvedStatic, resolvedDynamic)) return@hookAfter
-            replaceTypedValue(outValue, resolvedStatic, resolvedDynamic)
+            val record = typedArrayAttributeCache[typedArray]
+            replaceTypedValue(
+                outValue,
+                resolvedStatic,
+                resolvedDynamic,
+                resolveColorDarkMode(theme = record?.theme?.get(), resources = typedArray.resources)
+            )
         }
         TypedArray::class.java.getMethod("peekValue", Int::class.javaPrimitiveType)
             .hookAfter { param ->
                 val typedArray = param.thisObject as? TypedArray ?: return@hookAfter
                 val outValue = param.result as? TypedValue ?: return@hookAfter
                 if (!shouldReplaceTypedValue(typedArray.resources, outValue, resolvedStatic, resolvedDynamic)) return@hookAfter
-                replaceTypedValue(outValue, resolvedStatic, resolvedDynamic)
+                val record = typedArrayAttributeCache[typedArray]
+                replaceTypedValue(
+                    outValue,
+                    resolvedStatic,
+                    resolvedDynamic,
+                    resolveColorDarkMode(theme = record?.theme?.get(), resources = typedArray.resources)
+                )
             }
         runCatching {
             Resources.Theme::class.java.getMethod(
@@ -430,10 +482,11 @@ internal object WeTypeResourceHooks {
                     !isTargetWeTypeTypedValue(resources, outValue, resolvedStatic, resolvedDynamic) &&
                     !isTargetWeTypeThemeAttr(resources, attrResId, resolvedThemeAttrs)
                 ) return@hookAfter
-                if (replaceTypedValue(outValue, resolvedStatic, resolvedDynamic)) {
+                val isDark = resolveColorDarkMode(theme = theme, resources = resources)
+                if (replaceTypedValue(outValue, resolvedStatic, resolvedDynamic, isDark)) {
                     return@hookAfter
                 }
-                replaceThemeAttributeTypedValue(attrResId, outValue, resolvedThemeAttrs)
+                replaceThemeAttributeTypedValue(attrResId, outValue, resolvedThemeAttrs, isDark)
             }
         }
     }
@@ -543,10 +596,19 @@ internal object WeTypeResourceHooks {
         }
     }
 
+    private fun resolveColorDarkMode(
+        theme: Resources.Theme? = null,
+        resources: Resources? = null
+    ): Boolean = WeTypeSkinBuildContext.resolveTargetDarkMode(
+        theme = theme,
+        resources = resources,
+        fallback = WeTypeSettings::isHostDarkMode
+    )
+
     private fun resolveKeyColor(theme: Resources.Theme): Int {
-        val isDarkMode = WeTypeSettings.isHostDarkMode(theme.resources)
+        val isDarkMode = resolveColorDarkMode(theme = theme, resources = theme.resources)
         val groupId = if (isDarkMode) DARK_KEY_COLOR_GROUP_ID else LIGHT_KEY_COLOR_GROUP_ID
-        return WeTypeSettings.getAppearanceColorXposed(groupId, theme.resources)
+        return WeTypeSettings.getAppearanceColorXposed(groupId, isDarkMode)
     }
 
     private fun applyColorToTypedValue(outValue: TypedValue, color: Int) {
@@ -1155,10 +1217,12 @@ internal object WeTypeResourceHooks {
             candidateItemRootAppliedLeftPaddingPx.clear()
         }
         synchronized(appearanceColorParamsLock) {
-            appearanceColorCache = null
+            lightAppearanceColorCache = null
+            darkAppearanceColorCache = null
         }
         candidateMarginInsetWriteDepth.remove()
         hsvScratchThreadLocal.remove()
+        WeTypeSkinBuildContext.prepareForHotReload()
     }
 
     private fun applyCandidatePinyinLeftMargin(view: View) {
@@ -1193,22 +1257,24 @@ internal object WeTypeResourceHooks {
         colorResId: Int,
         color: Int,
         staticColorReplacements: Map<Int, Int>,
-        dynamicColorReplacements: Map<Int, WeTypeAppearanceColorGroup>
+        dynamicColorReplacements: Map<Int, WeTypeAppearanceColorGroup>,
+        isDark: Boolean
     ): Int {
         staticColorReplacements[colorResId]?.let { return it }
         val group = dynamicColorReplacements[colorResId] ?: return color
-        return resolvedGroupColor(group, color)
+        return resolvedGroupColor(group, color, isDark)
     }
 
     private fun replaceTypedValue(
         typedValue: TypedValue,
         staticColorReplacements: Map<Int, Int>,
-        dynamicColorReplacements: Map<Int, WeTypeAppearanceColorGroup>
+        dynamicColorReplacements: Map<Int, WeTypeAppearanceColorGroup>,
+        isDark: Boolean
     ): Boolean {
         val colorResId = typedValue.resourceId.takeIf { it != 0 } ?: return false
         val replacementColor = staticColorReplacements[colorResId]
             ?: dynamicColorReplacements[colorResId]?.let { group ->
-                resolvedGroupColor(group, typedValue.data)
+                resolvedGroupColor(group, typedValue.data, isDark)
             }
             ?: return false
 
@@ -1240,9 +1306,16 @@ internal object WeTypeResourceHooks {
         colorResId: Int,
         colorStateList: ColorStateList,
         staticColorReplacements: Map<Int, Int>,
-        dynamicColorReplacements: Map<Int, WeTypeAppearanceColorGroup>
+        dynamicColorReplacements: Map<Int, WeTypeAppearanceColorGroup>,
+        isDark: Boolean
     ): ColorStateList {
-        val replacedColor = replaceColor(colorResId, colorStateList.defaultColor, staticColorReplacements, dynamicColorReplacements)
+        val replacedColor = replaceColor(
+            colorResId,
+            colorStateList.defaultColor,
+            staticColorReplacements,
+            dynamicColorReplacements,
+            isDark
+        )
         if (replacedColor == colorStateList.defaultColor) return colorStateList
         return ColorStateList.valueOf(replacedColor)
     }
@@ -1309,7 +1382,7 @@ internal object WeTypeResourceHooks {
                     val typedArray = param.result as? TypedArray ?: return@hookAfter
                     val attrs = param[0] as? IntArray ?: return@hookAfter
                     if (!containsTargetWeTypeThemeAttr(resources, attrs, resolvedThemeAttrs)) return@hookAfter
-                    typedArrayAttributeCache[typedArray] = attrs.copyOf()
+                    typedArrayAttributeCache[typedArray] = TypedArrayThemeRecord(attrs.copyOf(), WeakReference(theme))
                 }
         }
         runCatching {
@@ -1323,7 +1396,7 @@ internal object WeTypeResourceHooks {
                 val typedArray = param.result as? TypedArray ?: return@hookAfter
                 val attrs = param[1] as? IntArray ?: return@hookAfter
                 if (!containsTargetWeTypeThemeAttr(resources, attrs, resolvedThemeAttrs)) return@hookAfter
-                typedArrayAttributeCache[typedArray] = attrs.copyOf()
+                typedArrayAttributeCache[typedArray] = TypedArrayThemeRecord(attrs.copyOf(), WeakReference(theme))
             }
         }
         runCatching {
@@ -1339,7 +1412,7 @@ internal object WeTypeResourceHooks {
                 val typedArray = param.result as? TypedArray ?: return@hookAfter
                 val attrs = param[1] as? IntArray ?: return@hookAfter
                 if (!containsTargetWeTypeThemeAttr(resources, attrs, resolvedThemeAttrs)) return@hookAfter
-                typedArrayAttributeCache[typedArray] = attrs.copyOf()
+                typedArrayAttributeCache[typedArray] = TypedArrayThemeRecord(attrs.copyOf(), WeakReference(theme))
             }
         }
     }
@@ -1347,10 +1420,11 @@ internal object WeTypeResourceHooks {
     private fun replaceThemeAttributeTypedValue(
         attrResId: Int,
         typedValue: TypedValue,
-        resolvedThemeAttrs: Map<Int, WeTypeAppearanceColorGroup>
+        resolvedThemeAttrs: Map<Int, WeTypeAppearanceColorGroup>,
+        isDark: Boolean
     ): Boolean {
         val group = resolvedThemeAttrs[attrResId] ?: return false
-        val replacementColor = resolvedGroupColor(group, typedValue.data)
+        val replacementColor = resolvedGroupColor(group, typedValue.data, isDark)
         typedValue.type = when (Color.alpha(replacementColor)) {
             0xFF -> TypedValue.TYPE_INT_COLOR_RGB8
             else -> TypedValue.TYPE_INT_COLOR_ARGB8
@@ -1363,19 +1437,24 @@ internal object WeTypeResourceHooks {
     }
 
     private fun replaceThemeAttributeColor(
-        typedArray: TypedArray, 
+        record: TypedArrayThemeRecord?,
         index: Int,
         color: Int,
-        resolvedThemeAttrs: Map<Int, WeTypeAppearanceColorGroup>
+        resolvedThemeAttrs: Map<Int, WeTypeAppearanceColorGroup>,
+        isDark: Boolean
     ): Int? {
-        val attrIds = typedArrayAttributeCache[typedArray] ?: return null
+        val attrIds = record?.attrIds ?: return null
         val attrResId = attrIds.getOrNull(index) ?: return null
         val group = resolvedThemeAttrs[attrResId] ?: return null
-        return resolvedGroupColor(group, color)
+        return resolvedGroupColor(group, color, isDark)
     }
 
-    private fun resolvedGroupColor(group: WeTypeAppearanceColorGroup, sourceColor: Int): Int {
-        val params = appearanceColorParams(group)
+    private fun resolvedGroupColor(
+        group: WeTypeAppearanceColorGroup,
+        sourceColor: Int,
+        isDark: Boolean
+    ): Int {
+        val params = appearanceColorParams(group, isDark)
         return when (params.mode) {
             WeTypeAppearanceColorMode.Direct -> params.userColor
             WeTypeAppearanceColorMode.HueShift -> tintToAccent(
@@ -1385,18 +1464,21 @@ internal object WeTypeResourceHooks {
         }
     }
 
-    private fun appearanceColorParams(group: WeTypeAppearanceColorGroup): AppearanceColorParams {
-        val appearanceColors = WeTypeSettings.getAppearanceColorsXposed()
-        val cached = appearanceColorCache
+    private fun appearanceColorParams(
+        group: WeTypeAppearanceColorGroup,
+        isDark: Boolean
+    ): AppearanceColorParams {
+        val appearanceColors = WeTypeSettings.getAppearanceColorsXposed(isDark)
+        val cached = if (isDark) darkAppearanceColorCache else lightAppearanceColorCache
         if (appearanceColors === cached?.colors) {
             cached.params[group.id]?.let { return it }
         }
 
         synchronized(appearanceColorParamsLock) {
-            var cache = appearanceColorCache
+            var cache = if (isDark) darkAppearanceColorCache else lightAppearanceColorCache
             if (appearanceColors !== cache?.colors) {
                 cache = AppearanceColorCache(appearanceColors, buildAppearanceColorParams(appearanceColors))
-                appearanceColorCache = cache
+                if (isDark) darkAppearanceColorCache = cache else lightAppearanceColorCache = cache
             }
             checkNotNull(cache).params[group.id]?.let { return it }
 
@@ -1404,7 +1486,8 @@ internal object WeTypeResourceHooks {
                 group = group,
                 userColor = appearanceColors[group.id] ?: group.defaultColor
             )
-            appearanceColorCache = cache.copy(params = cache.params + (group.id to params))
+            val updated = cache.copy(params = cache.params + (group.id to params))
+            if (isDark) darkAppearanceColorCache = updated else lightAppearanceColorCache = updated
             return params
         }
     }

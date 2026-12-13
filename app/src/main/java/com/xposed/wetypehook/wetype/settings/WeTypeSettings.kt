@@ -299,6 +299,14 @@ object WeTypeSettings {
     fun getAppearanceColorsXposed(resources: Resources? = null): Map<String, Int> =
         readSnapshotXposed(resources).appearanceColors
 
+    internal fun getAppearanceColorsXposed(isDark: Boolean): Map<String, Int> =
+        readProfilesXposed().profile(isDark).appearanceColors
+
+    internal fun getAppearanceColorXposed(groupId: String, isDark: Boolean): Int =
+        getAppearanceColorsXposed(isDark)[groupId]
+            ?: WeTypeAppearanceColorGroups.findById(groupId)?.defaultColor
+            ?: 0
+
     fun readProfiles(context: Context): Profiles {
         ensureHostSnapshot(context)
         return readProfilesXposed()
