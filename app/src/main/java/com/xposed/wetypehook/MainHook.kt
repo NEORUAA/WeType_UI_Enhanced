@@ -63,6 +63,7 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "miuiime"
 private const val WETYPE_PACKAGE = "com.tencent.wetype"
+private const val WETYPE_IME_ROOT = "com.tencent.wetype.plugin.hld.view.ImeRootView"
 private const val MIUI_PHRASE_PACKAGE = "com.miui.phrase"
 private const val MIUI_INPUT_PROVIDER = "com.miui.provider.InputProvider"
 private const val INPUT_METHOD_BOTTOM_MANAGER = "com.miui.inputmethod.InputMethodBottomManager"
@@ -699,15 +700,31 @@ class MainHook : XposedModule() {
         if (icon.translationY == translation.applied) icon.translationY = translation.original
     }
 
+    private fun resolveInsetContent(inputFrame: ViewGroup): View? {
+        val direct = (0 until inputFrame.childCount).firstNotNullOfOrNull { index ->
+            inputFrame.getChildAt(index).takeIf { it.visibility == View.VISIBLE }
+        } ?: return null
+        if (inputFrame.context.packageName != WETYPE_PACKAGE) return direct
+
+        var current = direct
+        while (current is FrameLayout && current.childCount == 1 &&
+            current.paddingTop == 0 && current.paddingBottom == 0 &&
+            current.matrix.isIdentity && supportsInsetContentLayout(current)
+        ) {
+            val child = current.getChildAt(0)
+            if (child !is ViewGroup || child.visibility != View.VISIBLE || !child.matrix.isIdentity) break
+            if (child.childCount == 1 && child.getChildAt(0).javaClass.name == WETYPE_IME_ROOT) return child
+            current = child
+        }
+        return direct
+    }
+
     private fun reconcileMiuiBottomFrame(inputFrame: ViewGroup) {
         val frameViews = miuiBottomFrameViews[inputFrame] ?: return
         val fullscreenArea = frameViews.first.get() ?: return
         val rootView = frameViews.second.get() ?: return
         val bottomArea = frameViews.third.get() ?: return
-        val contentView = (0 until inputFrame.childCount)
-            .firstNotNullOfOrNull { index ->
-                inputFrame.getChildAt(index).takeIf { it.visibility == View.VISIBLE }
-            }
+        val contentView = resolveInsetContent(inputFrame)
         val navigationInset = rootView.rootWindowInsets
             ?.getInsets(WindowInsets.Type.navigationBars())
             ?.bottom
@@ -799,18 +816,21 @@ class MainHook : XposedModule() {
             inputFrame.paddingBottom != 0
         ) return false
         val frameParams = inputFrame.layoutParams as? LinearLayout.LayoutParams ?: return false
-        val contentParams = contentView.layoutParams as? FrameLayout.LayoutParams ?: return false
         val bottomParams = bottomArea.layoutParams as? LinearLayout.LayoutParams ?: return false
-        val verticalGravity = contentParams.gravity and Gravity.VERTICAL_GRAVITY_MASK
         val wrapsContent = frameParams.height == ViewGroup.LayoutParams.WRAP_CONTENT && frameParams.weight == 0f
         val fillsAvailableSpace = frameParams.height == 0 && frameParams.weight > 0f ||
             frameParams.height == ViewGroup.LayoutParams.MATCH_PARENT && frameParams.weight == 0f
-        return (wrapsContent || fillsAvailableSpace) &&
-            (contentParams.height == ViewGroup.LayoutParams.WRAP_CONTENT ||
-                contentParams.height == ViewGroup.LayoutParams.MATCH_PARENT) &&
-            contentParams.topMargin == 0 && contentParams.bottomMargin == 0 &&
-            (contentParams.gravity == -1 || verticalGravity == Gravity.TOP || verticalGravity == 0) &&
+        return (wrapsContent || fillsAvailableSpace) && supportsInsetContentLayout(contentView) &&
             bottomParams.height != 0 && bottomParams.weight == 0f
+    }
+
+    private fun supportsInsetContentLayout(contentView: View): Boolean {
+        val contentParams = contentView.layoutParams as? FrameLayout.LayoutParams ?: return false
+        val verticalGravity = contentParams.gravity and Gravity.VERTICAL_GRAVITY_MASK
+        return (contentParams.height == ViewGroup.LayoutParams.WRAP_CONTENT ||
+            contentParams.height == ViewGroup.LayoutParams.MATCH_PARENT) &&
+            contentParams.topMargin == 0 && contentParams.bottomMargin == 0 &&
+            (contentParams.gravity == -1 || verticalGravity == Gravity.TOP || verticalGravity == 0)
     }
 
     private fun hookSupportImeList(clazz: Class<*>) {
