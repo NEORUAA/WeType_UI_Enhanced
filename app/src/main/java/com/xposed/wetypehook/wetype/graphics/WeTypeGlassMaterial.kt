@@ -5,7 +5,6 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.os.Build
-import androidx.annotation.RequiresApi
 import androidx.core.graphics.ColorUtils
 import com.xposed.wetypehook.wetype.settings.WeTypeSettings
 import kotlin.math.roundToInt
@@ -45,7 +44,7 @@ internal class WeTypeGlassMaterial(
     }.getOrDefault(false)
 
     fun previewEffect(): RenderEffect? {
-        if (previewRadius <= 0f || Build.VERSION.SDK_INT < 33) return null
+        if (previewRadius <= 0f) return null
         val face = (if (dark) darkFace else lightFace) ?: return null
         val blur = RenderEffect.createBlurEffect(previewRadius, previewRadius, Shader.TileMode.CLAMP)
         return RenderEffect.createChainEffect(face, blur)
@@ -60,17 +59,17 @@ internal class WeTypeGlassMaterial(
         const val SOFT_LIGHT = 21
         const val LUMINOSITY = 28
 
-        @get:RequiresApi(33)
         val lightFace by lazy { createFace(false) }
-        @get:RequiresApi(33)
         val darkFace by lazy { createFace(true) }
 
-        @RequiresApi(33)
-        fun createFace(dark: Boolean): RenderEffect? = runCatching {
-            val shader = RuntimeShader(TINTED_FACE_SHADER)
-            shader.setFloatUniform("dark", if (dark) 1f else 0f)
-            RenderEffect.createRuntimeShaderEffect(shader, "content")
-        }.getOrNull()
+        fun createFace(dark: Boolean): RenderEffect? {
+            if (Build.VERSION.SDK_INT < 33) return null
+            return runCatching {
+                val shader = RuntimeShader(TINTED_FACE_SHADER)
+                shader.setFloatUniform("dark", if (dark) 1f else 0f)
+                RenderEffect.createRuntimeShaderEffect(shader, "content")
+            }.getOrNull()
+        }
 
         val lightModes = arrayOf(
             intArrayOf(LUMINOSITY, 0x5E808080),
