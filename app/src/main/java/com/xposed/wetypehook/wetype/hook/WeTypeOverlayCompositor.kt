@@ -61,12 +61,18 @@ internal object WeTypeOverlayCompositor {
     fun install() {
         resolveSettingsStateReader()
         val resourceClass = loadClassOrNull("com.tencent.wetype.plugin.hld.s")
-        // Host-owned chrome has two sibling branches: back/title and the lazily
-        // added settings toolbar (settings / file transfer). Neither is candidates.
-        settingsChromeIds = listOf("setting_container_rl", "setting_toolbar_recyclerview")
-            .mapNotNull { name ->
-                runCatching { resourceClass?.getDeclaredField(name)?.getInt(null) }.getOrNull()
-            }.toSet()
+        // Host-owned chrome has three sibling branches under ImeCandidateView:
+        // back/title, the lazily added settings toolbar (settings / file transfer),
+        // and the custom toolbar shown while editing S10SettingCustomToolbarView.
+        // Preserving custom_toolbar_recyclerview keeps every item container,
+        // capsule label, and remove badge intact under settings overlays.
+        settingsChromeIds = listOf(
+            "setting_container_rl",
+            "setting_toolbar_recyclerview",
+            "custom_toolbar_recyclerview"
+        ).mapNotNull { name ->
+            runCatching { resourceClass?.getField(name)?.getInt(null) }.getOrNull()
+        }.toSet()
         runCatching {
             val drawChild = ViewGroup::class.java.getDeclaredMethod(
                 "drawChild", Canvas::class.java, View::class.java, Long::class.javaPrimitiveType
