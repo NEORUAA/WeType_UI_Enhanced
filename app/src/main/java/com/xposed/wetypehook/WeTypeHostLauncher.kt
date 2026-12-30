@@ -46,6 +46,8 @@ object WeTypeHostLauncher {
             R.style.Theme_WeTypeHook_HostDialog
         ).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
+            // Compose handles IME insets for the list and the glass dialog independently.
+            window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
             setCanceledOnTouchOutside(false)
             setOnDismissListener {
                 activeHostDialogs.remove(activity)
@@ -58,7 +60,8 @@ object WeTypeHostLauncher {
             setBackgroundColor(windowBackgroundColor)
             setContent {
                 WeTypeSettingsApp(
-                    settingsContext = activity
+                    settingsContext = activity,
+                    window = dialog.window
                 )
             }
         }
