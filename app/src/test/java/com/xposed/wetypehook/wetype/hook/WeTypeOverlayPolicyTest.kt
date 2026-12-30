@@ -292,4 +292,17 @@ class WeTypeOverlayPolicyTest {
         assertFalse(empty.intersects(area))
         assertFalse(area.intersects(empty))
     }
+
+    @Test
+    fun floatingStackedOverlaysMaskBothBaseAndPreviousOverlayWhilePreservingCandidateBar() {
+        val bar = WeTypeLayerBounds(0, 0, 840, 120)
+        val keys = WeTypeLayerBounds(0, 120, 840, 620)
+        val layers = listOf(
+            layer(1, WeTypeLayerRole.Candidate, bounds = bar),
+            layer(2, WeTypeLayerRole.Keyboard, bounds = keys),
+            layer(3, WeTypeLayerRole.OverlayKeyboard, owner = 3, bounds = keys),
+            layer(4, WeTypeLayerRole.OverlayKeyboard, bounds = keys)
+        )
+        assertEquals(mapOf(2 to 0, 3 to 0), resolveWeTypeDrawAlphas(layers, false))
+    }
 }
