@@ -19,6 +19,7 @@ import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.TextView
 import com.xposed.wetypehook.xposed.Log
 import com.xposed.wetypehook.xposed.findMethod
 import com.xposed.wetypehook.xposed.findMethodInHierarchy
@@ -110,6 +111,11 @@ internal object WeTypeResourceHooks {
     private val candidateMarginInsetWriteDepth = object : ThreadLocal<Int>() {
         override fun initialValue(): Int = 0
     }
+    private val sfReplacementTypefaces = Collections.synchronizedMap(
+        WeakHashMap<Typeface, Boolean>()
+    )
+    @Volatile
+    private var hasSfReplacementTypefaces = false
     private val appearanceColorParamsLock = Any()
     private val hsvScratchThreadLocal = object : ThreadLocal<FloatArray>() {
         override fun initialValue(): FloatArray = FloatArray(3)
@@ -148,11 +154,66 @@ internal object WeTypeResourceHooks {
                 val hostAssets = param[0] as? AssetManager ?: return@hookBefore
                 runCatching {
                     SfSymbols.getTypeface(getModuleAssetManager(), hostAssets = hostAssets)
-                }.getOrNull()?.let { param.result = it }
+                }.getOrNull()?.let { typeface ->
+                    trackReplacementTypeface(typeface)
+                    param.result = typeface
+                }
             }
             Log.i("Success: Hook SF Pro with host WeType font fallback")
         }.onFailure {
             Log.i("Failed: Hook WeType font replacement")
+            Log.i(it)
+            return
+        }
+        hookReplacementFontMetrics()
+    }
+
+    private fun trackReplacementTypeface(typeface: Typeface) {
+        sfReplacementTypefaces[typeface] = true
+        hasSfReplacementTypefaces = true
+    }
+
+    private fun isReplacementTypeface(typeface: Typeface?): Boolean =
+        typeface != null && hasSfReplacementTypefaces && sfReplacementTypefaces.containsKey(typeface)
+
+    private fun hookReplacementFontMetrics() {
+        runCatching {
+            // Propagate replacement font identity across derived styles (e.g. BOLD).
+            Typeface::class.java.getMethod(
+                "create",
+                Typeface::class.java,
+                Int::class.javaPrimitiveType
+            ).hookAfter { param ->
+                val family = param.argumentOrNull(0) as? Typeface ?: return@hookAfter
+                if (!isReplacementTypeface(family)) return@hookAfter
+                (param.result as? Typeface)?.let(::trackReplacementTypeface)
+            }
+            val syncFontPadding = { view: TextView, requested: Typeface? ->
+                if (view.includeFontPadding &&
+                    (isReplacementTypeface(requested) || isReplacementTypeface(view.typeface))
+                ) {
+                    // SF Pro includes symbol glyphs whose font-wide top/bottom extents exceed
+                    // the host font's metrics. Disabling includeFontPadding keeps single-char
+                    // swipe-up and multi-char long-press popups centered within their bubbles.
+                    view.includeFontPadding = false
+                }
+            }
+            TextView::class.java.getMethod("setTypeface", Typeface::class.java)
+                .hookAfter { param ->
+                    val view = param.thisObject as? TextView ?: return@hookAfter
+                    syncFontPadding(view, param.argumentOrNull(0) as? Typeface)
+                }
+            TextView::class.java.getMethod(
+                "setTypeface",
+                Typeface::class.java,
+                Int::class.javaPrimitiveType
+            ).hookAfter { param ->
+                val view = param.thisObject as? TextView ?: return@hookAfter
+                syncFontPadding(view, param.argumentOrNull(0) as? Typeface)
+            }
+            Log.i("Success: Hook WeType replacement font metrics")
+        }.onFailure {
+            Log.i("Failed: Hook WeType replacement font metrics")
             Log.i(it)
         }
     }
@@ -1258,6 +1319,8 @@ internal object WeTypeResourceHooks {
         }
         toolbarLogoContainerId = null
         toolbarContainerIds = emptySet()
+        hasSfReplacementTypefaces = false
+        synchronized(sfReplacementTypefaces) { sfReplacementTypefaces.clear() }
         candidateMarginInsetWriteDepth.remove()
         hsvScratchThreadLocal.remove()
         WeTypeSkinBuildContext.prepareForHotReload()

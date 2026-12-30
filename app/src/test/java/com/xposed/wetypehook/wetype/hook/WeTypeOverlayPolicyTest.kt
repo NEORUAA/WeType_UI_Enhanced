@@ -27,6 +27,33 @@ class WeTypeOverlayPolicyTest {
     }
 
     @Test
+    fun customToolbarRecyclerViewKeepsIconsCapsulesAndRemoveBadgesUnderSettingsOverlay() {
+        val bar = WeTypeLayerBounds(0, 0, 1224, 158)
+        val itemOverhang = WeTypeLayerBounds(722, 0, 1060, 159)
+        val overlayBounds = WeTypeLayerBounds(0, 158, 1224, 870)
+        val layers = listOf(
+            layer(1, WeTypeLayerRole.Candidate, bounds = bar),
+            // custom_toolbar_recyclerview and its descendants: item wrapper, icon, capsule text, remove badge.
+            layer(2, WeTypeLayerRole.SettingsChrome, ancestors = listOf(1), bounds = bar),
+            layer(3, WeTypeLayerRole.CandidateContent, ancestors = listOf(1, 2), bounds = itemOverhang),
+            layer(4, WeTypeLayerRole.CandidateContent, ancestors = listOf(1, 2, 3), bounds = itemOverhang),
+            layer(5, WeTypeLayerRole.CandidateContent, ancestors = listOf(1, 2, 3), bounds = itemOverhang),
+            layer(6, WeTypeLayerRole.CandidateContent, ancestors = listOf(1), bounds = itemOverhang),
+            layer(7, WeTypeLayerRole.OverlayKeyboard, owner = 7, bounds = overlayBounds)
+        )
+
+        assertEquals(mapOf(6 to 0), resolveWeTypeDrawAlphas(layers, true))
+        // Non-settings overlays (no settingsOwner) still occlude the toolbar when overlapping.
+        assertEquals(
+            mapOf(1 to 0),
+            resolveWeTypeDrawAlphas(
+                layers.map { if (it.id == 7) it.copy(settingsOwner = null, bounds = WeTypeLayerBounds(0, 0, 1224, 870)) else it },
+                false
+            )
+        )
+    }
+
+    @Test
     fun rightToolbarRemainsVisibleEvenWhenHostHidesBackAndTitle() {
         assertEquals(mapOf(7 to 0), resolveWeTypeDrawAlphas(settingsWithSiblingChrome().map {
             if (it.id == 5 || it.id == 6) it.copy(rendered = false) else it
