@@ -7,6 +7,9 @@
 
     <queries>
         <package android:name="com.tencent.wetype" />
+        <intent>
+            <action android:name="android.view.InputMethod" />
+        </intent>
     </queries>
 
     <application

@@ -1,6 +1,8 @@
 package com.xposed.wetypehook
 
 import android.app.Activity
+import android.content.ComponentName
+import android.content.ContentProvider
 import android.content.Context
 import android.content.Intent
 import android.content.res.AssetManager
@@ -8,6 +10,7 @@ import android.content.res.Resources
 import android.graphics.Color
 import android.graphics.Rect
 import android.inputmethodservice.InputMethodService
+import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
@@ -18,6 +21,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.inputmethod.InputMethodInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -60,12 +64,15 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "miuiime"
-private const val WETYPE_PACKAGE = "com.tencent.wetype"
+internal const val WETYPE_PACKAGE = "com.tencent.wetype"
 private const val WETYPE_IME_ROOT = "com.tencent.wetype.plugin.hld.view.ImeRootView"
 private const val MIUI_PHRASE_PACKAGE = "com.miui.phrase"
+private const val IME_MENU = "com.xposed.wetypehook.IME_MENU"
+private const val IME_PROVIDER = "content://com.miui.phrase.input.provider"
 private const val MIUI_INPUT_PROVIDER = "com.miui.provider.InputProvider"
 private const val INPUT_METHOD_BOTTOM_MANAGER = "com.miui.inputmethod.InputMethodBottomManager"
 private const val WETYPE_ABOUT_ACTIVITY = "com.tencent.wetype.plugin.hld.ui.ImeAboutActivity"
@@ -90,13 +97,6 @@ private val WETYPE_COLOR_REPLACEMENTS = mapOf(
     "ime_skin_keyboard_end_color" to Color.TRANSPARENT
 )
 class MainHook : XposedModule() {
-    private val miuiImeList = setOf(
-        "com.iflytek.inputmethod.miui",
-        "com.sohu.inputmethod.sogou.xiaomi",
-        "com.baidu.input_mi",
-        "com.miui.catcherpatch",
-        "com.xiaomi.type"
-    )
     private val installedHookTokens = ConcurrentHashMap.newKeySet<String>()
     private val imeInputFramesByDecor = WeakHashMap<View, WeakReference<ViewGroup>>()
     private val miuiBottomInsetCompensations = WeakHashMap<ViewGroup, MiuiBottomInsetCompensation>()
@@ -271,11 +271,8 @@ class MainHook : XposedModule() {
 
         Log.i("miuiime is supported")
 
-        val isNonCustomize = packageName !in miuiImeList
-        if (isNonCustomize) {
-            HookEnvironment.withHookScope("miui.base") {
-                installBaseImeHooks(isWeType)
-            }
+        HookEnvironment.withHookScope("miui.base") {
+            installBaseImeHooks(packageName)
         }
 
         HookEnvironment.withHookScope("miui.delete-unsupported") {
@@ -361,13 +358,19 @@ class MainHook : XposedModule() {
         HookEnvironment.withHookScope("wetype.toolbar-icon") { WeTypeResourceHooks.hookToolbarIconBackground() }
     }
 
-    private fun installBaseImeHooks(forceTransparentBottomView: Boolean) {
+    private fun Class<*>.supportsIme(packageName: String): Boolean {
+        val supported = runCatching { getStaticObject("sImeMinVersionSupport") }.getOrNull()
+        return supported is Map<*, *> && supported.containsKey(packageName)
+    }
+
+    private fun installBaseImeHooks(packageName: String) {
         val injectorClass = loadClassOrNull("android.inputmethodservice.InputMethodServiceInjector")
             ?: loadClassOrNull("android.inputmethodservice.InputMethodServiceStubImpl")
         injectorClass?.let { clazz ->
+            if (clazz.supportsIme(packageName)) return
             hookSIsImeSupport(clazz)
             hookIsXiaoAiEnable(clazz)
-            setPhraseBgColor(clazz, forceTransparentBottomView)
+            setPhraseBgColor(clazz, packageName == WETYPE_PACKAGE)
         } ?: Log.e("Failed:Class not found: InputMethodServiceInjector")
     }
 
@@ -405,7 +408,6 @@ class MainHook : XposedModule() {
         }.isSuccess
 
     private fun installBottomManagerHooks(classLoader: ClassLoader, packageName: String) {
-        val isNonCustomize = packageName !in miuiImeList
         hookDeleteNotSupportIme(
             "$INPUT_METHOD_BOTTOM_MANAGER\$MiuiSwitchInputMethodListener",
             classLoader
@@ -415,7 +417,7 @@ class MainHook : XposedModule() {
             return
         }
 
-        if (isNonCustomize) {
+        if (!bottomManagerClass.supportsIme(packageName)) {
             hookSIsImeSupport(bottomManagerClass)
             hookIsXiaoAiEnable(bottomManagerClass)
             hookMiuiBottomInsetCompatibility(bottomManagerClass)
@@ -749,7 +751,7 @@ class MainHook : XposedModule() {
             navigationInset = navigationInset,
             paddingBottom = contentView?.paddingBottom,
             spacerLayout = fullscreenSpacerLayout(fullscreenArea),
-            // Full-height frames such as Gboard already own the remaining space.
+            // Full-height frames already own the remaining space.
             useFlexibleSpacer = frameParams?.height == ViewGroup.LayoutParams.WRAP_CONTENT &&
                 frameParams.weight == 0f
         )
@@ -841,17 +843,94 @@ class MainHook : XposedModule() {
         val token = classHookToken("getSupportIme", clazz)
         if (!installedHookTokens.add(token)) return
 
+        var menu: List<InputMethodInfo>? = null
         runCatching {
             clazz.getDeclaredMethod("getSupportIme").apply {
                 isAccessible = true
-            }.hookReplace { _ ->
-                val bottomViewHelper = clazz.getStaticObject("sBottomViewHelper") ?: return@hookReplace null
-                bottomViewHelper.getObjectAs<InputMethodManager>("mImm")?.enabledInputMethodList
+            }.hookReplace {
+                menu ?: clazz.getStaticObject("sBottomViewHelper")
+                    ?.getObjectAs<InputMethodManager>("mImm")?.enabledInputMethodList
             }
         }.onFailure {
             installedHookTokens.remove(token)
-            Log.e("Failed:Hook method getSupportIme")
-            Log.i(it)
+            Log.e(it)
+            return
+        }
+
+        // Only augment a popup whose selection callback we can handle. Android
+        // rejects switchInputMethod(id) for services filtered from the caller.
+        val click = clazz.declaredMethods.firstOrNull {
+            it.name == "clickSwitchIme" && Modifier.isStatic(it.modifiers) &&
+                it.parameterTypes.sameAs(Boolean::class.java, View::class.java)
+        } ?: return
+        val listener = loadClassOrNull("com.miui.inputmethod.InputMethodSwitchPopupView\$2", clazz.classLoader)
+            ?: return
+        runCatching {
+            listener.findMethod {
+                name == "clickItem" && parameterTypes.sameAs(View::class.java, InputMethodInfo::class.java)
+            }.hookBefore { param ->
+                val view = param[0] as? View ?: return@hookBefore
+                val target = param[1] as? InputMethodInfo ?: return@hookBefore
+                val manager = view.context.getSystemService(InputMethodManager::class.java)
+                if (manager.enabledInputMethodList.any { it.id == target.id }) return@hookBefore
+                param.result = null
+                val resolver = clazz.getStaticObject("sBottomViewHelper")
+                    ?.getObjectAs<InputMethodService>("mInputMethodService")?.contentResolver
+                    ?: return@hookBefore
+                runCatching {
+                    (clazz.getStaticObject("sSwitchWindow") as? PopupWindow)?.dismiss()
+                    ForkJoinPool.commonPool().execute {
+                        runCatching { resolver.call(Uri.parse(IME_PROVIDER), IME_MENU, target.id, null) }
+                            .onFailure { Log.e(it) }
+                    }
+                }.onFailure { Log.e(it) }
+            }
+
+            click.isAccessible = true
+            var pending: View? = null
+            click.hookBefore { param ->
+                if (menu != null) return@hookBefore
+                val anchor = param[1] as? View ?: return@hookBefore
+                val service = clazz.getStaticObject("sBottomViewHelper")
+                    ?.getObjectAs<InputMethodService>("mInputMethodService") ?: return@hookBefore
+                val left = param[0] as Boolean
+                param.result = null
+                if (pending === anchor) return@hookBefore
+                pending = anchor
+                ForkJoinPool.commonPool().execute {
+                    val entries = runCatching { imeMenuEntries(service) }.getOrNull()
+                    service.mainExecutor.execute show@{
+                        if (pending !== anchor) return@show
+                        pending = null
+                        if (!anchor.isShown || !anchor.isAttachedToWindow || !service.isInputViewShown ||
+                            token !in installedHookTokens
+                        ) return@show
+                        try {
+                            menu = entries ?: service.getSystemService(InputMethodManager::class.java).enabledInputMethodList
+                            click.invoke(null, left, anchor)
+                        } catch (error: Exception) {
+                            Log.e(error)
+                        } finally {
+                            menu = null
+                        }
+                    }
+                }
+            }
+        }.onFailure { Log.e(it) }
+    }
+
+    private fun imeMenuEntries(context: Context): List<InputMethodInfo> {
+        val visible = context.getSystemService(InputMethodManager::class.java).enabledInputMethodList
+        val enabled = context.contentResolver.call(Uri.parse(IME_PROVIDER), IME_MENU, null, null)
+            ?.getStringArrayList(IME_MENU) ?: return visible
+        val ids = visible.mapTo(mutableSetOf()) { it.id }
+        return visible + enabled.mapNotNull { id ->
+            if (!ids.add(id)) return@mapNotNull null
+            val component = ComponentName.unflattenFromString(id) ?: return@mapNotNull null
+            val label = runCatching {
+                getRemotePreferences(IME_LABELS).getString(id, null)
+            }.getOrNull() ?: component.packageName
+            InputMethodInfo(component.packageName, component.className, label, null)
         }
     }
 
@@ -1211,10 +1290,47 @@ class MainHook : XposedModule() {
         }
     }
 
+    // MIUI Phrase owns the bottom bar provider. Only the current IME may
+    // request a switch, and the target must still be enabled at click time.
+    private fun hookImeMenuProvider(classLoader: ClassLoader) {
+        runCatching {
+            findMethod(MIUI_INPUT_PROVIDER, classLoader) {
+                name == "call" && parameterTypes.sameAs(String::class.java, String::class.java, Bundle::class.java)
+            }.hookBefore { param ->
+                if (param[0] != IME_MENU) return@hookBefore
+                param.result = Bundle.EMPTY
+                val provider = param.thisObject as ContentProvider
+                val context = provider.context ?: return@hookBefore
+                if (Binder.getCallingUserHandle() != android.os.Process.myUserHandle()) return@hookBefore
+                val caller = provider.callingPackage ?: return@hookBefore
+                val token = Binder.clearCallingIdentity()
+                try {
+                    val resolver = context.contentResolver
+                    val current = Settings.Secure.getString(resolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                    if (caller != current?.substringBefore('/')) return@hookBefore
+                    val enabled = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_INPUT_METHODS)
+                        ?.split(':')?.map { it.substringBefore(';') } ?: return@hookBefore
+                    if (current !in enabled) return@hookBefore
+                    val target = param[1] as? String
+                    if (target == null) {
+                        param.result = Bundle().apply { putStringArrayList(IME_MENU, ArrayList(enabled)) }
+                    } else if (target != current && target in enabled &&
+                        ComponentName.unflattenFromString(target) != null
+                    ) {
+                        Settings.Secure.putString(resolver, Settings.Secure.DEFAULT_INPUT_METHOD, target)
+                    }
+                } finally {
+                    Binder.restoreCallingIdentity(token)
+                }
+            }
+        }.onFailure { Log.e(it) }
+    }
+
     /**
      * Hook InputProvider 的输入法白名单，修复当前输入法无法获取剪贴板的问题
      */
     private fun startPackageValidationHook(sourceDir: String, classLoader: ClassLoader) {
+        hookImeMenuProvider(classLoader)
         runCatching {
             System.loadLibrary("dexkit")
             DexKitBridge.create(sourceDir).use { bridge ->
@@ -1348,11 +1464,10 @@ class MainHook : XposedModule() {
         oldHookHandles: List<XposedInterface.HookHandle>,
         packageName: String
     ): List<Class<*>> {
-        val isNonCustomize = packageName !in miuiImeList
         val bottomManagerClasses = oldHookHandles.mapNotNull { handle ->
             val declaringClass = runCatching { handle.executable.declaringClass }.getOrNull()
                 ?: return@mapNotNull null
-            if (!declaringClass.name.startsWith(INPUT_METHOD_BOTTOM_MANAGER)) return@mapNotNull null
+            if (declaringClass.name != INPUT_METHOD_BOTTOM_MANAGER) return@mapNotNull null
             declaringClass
         }.distinctBy { clazz -> System.identityHashCode(clazz.classLoader) }
         bottomManagerClasses.forEach { bottomManagerClass ->
@@ -1361,7 +1476,7 @@ class MainHook : XposedModule() {
                 installBottomManagerHooks(classLoader, packageName)
             }
         }
-        return if (isNonCustomize) bottomManagerClasses else emptyList()
+        return bottomManagerClasses.filterNot { it.supportsIme(packageName) }
     }
 
     /**

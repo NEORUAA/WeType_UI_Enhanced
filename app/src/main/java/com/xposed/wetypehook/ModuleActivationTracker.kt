@@ -15,18 +15,6 @@ object ModuleActivationTracker {
     const val EXTRA_SOURCE_PACKAGE = "source_package"
     const val EXTRA_SOURCE_PROCESS = "source_process"
 
-    private val trustedSourcePackages = setOf(
-        "android",
-        "com.tencent.wetype",
-        "com.iflytek.inputmethod.miui",
-        "com.sohu.inputmethod.sogou.xiaomi",
-        "com.baidu.input_mi",
-        "com.miui.catcherpatch",
-        "com.google.android.inputmethod.latin",
-        "com.miui.phrase",
-        "com.xiaomi.type"
-    )
-
     data class ActivationStatus(
         val isActive: Boolean,
         val sourcePackage: String?,
@@ -63,7 +51,7 @@ object ModuleActivationTracker {
         sourceProcess: String?
     ) {
         val appContext = context.applicationContext ?: context
-        if (sourcePackage !in trustedSourcePackages) return
+        if (sourcePackage != WETYPE_PACKAGE) return
         val intent = ModuleBridgeContract.explicitBridgeIntent()
             .putExtra(
                 ModuleBridgeContract.EXTRA_MESSAGE_TYPE,
@@ -116,7 +104,7 @@ object ModuleActivationTracker {
         sourcePackage: String,
         sourceProcess: String?
     ): Boolean {
-        if (sourcePackage !in trustedSourcePackages) return false
+        if (sourcePackage != WETYPE_PACKAGE) return false
         return preferences(context)
             .edit()
             .putLong(KEY_LAST_ACTIVATED_AT, System.currentTimeMillis())
@@ -127,22 +115,9 @@ object ModuleActivationTracker {
 
     fun recordRunningTargets(context: Context, targets: List<HookedTarget>) {
         val target = targets.firstOrNull { target ->
-            target.processName.substringBefore(':') == "com.tencent.wetype"
+            target.processName.substringBefore(':') == WETYPE_PACKAGE
         } ?: return
-        val sourcePackage = target.processName
-            .substringBefore(':')
-            .let { packageName ->
-                if (packageName == "system_server" || packageName == "system") {
-                    "android"
-                } else {
-                    packageName
-                }
-            }
-        recordActivation(
-            context = context,
-            sourcePackage = sourcePackage,
-            sourceProcess = target.processName
-        )
+        recordActivation(context, WETYPE_PACKAGE, target.processName)
     }
 
     private fun preferences(context: Context): SharedPreferences {

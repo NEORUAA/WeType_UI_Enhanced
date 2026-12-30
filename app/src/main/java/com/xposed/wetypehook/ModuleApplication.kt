@@ -2,10 +2,13 @@ package com.xposed.wetypehook
 
 import android.app.Application
 import android.util.Log
+import android.view.inputmethod.InputMethodManager
 import io.github.libxposed.service.HookedTarget
 import io.github.libxposed.service.HotReloadResult
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
+
+internal const val IME_LABELS = "ime_labels"
 
 class ModuleApplication : Application(), XposedServiceHelper.OnServiceListener {
     companion object {
@@ -29,6 +32,13 @@ class ModuleApplication : Application(), XposedServiceHelper.OnServiceListener {
                 return@runCatching
             }
 
+            runCatching {
+                val labels = service.getRemotePreferences(IME_LABELS).edit().clear()
+                for (ime in getSystemService(InputMethodManager::class.java).inputMethodList) {
+                    labels.putString(ime.id, ime.loadLabel(packageManager).toString())
+                }
+                labels.apply()
+            }.onFailure { Log.w(TAG, "Failed to refresh IME labels", it) }
             val targets = service.runningTargets
             ModuleActivationTracker.recordRunningTargets(this, targets)
             targets
