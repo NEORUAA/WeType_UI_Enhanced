@@ -28,6 +28,7 @@ private val OVERLAY_KEYBOARDS = setOf(
     "com.tencent.wetype.plugin.hld.keyboard.S15CustomPhraseAndClipboardKeyboard",
     "com.tencent.wetype.plugin.hld.keyboard.S29ClipboardCleanRecordKeyboard",
     "com.tencent.wetype.plugin.hld.keyboard.S30KeyboardChooseKeyboard",
+    "com.tencent.wetype.plugin.hld.keyboard.S33ImagePreviewKeyboard",
     "com.tencent.wetype.plugin.hld.keyboard.S34ClipboardBombKeyboard",
     "com.tencent.wetype.plugin.hld.keyboard.S35RequestAIKeyboard"
 )
@@ -37,6 +38,8 @@ private val SETTINGS_PAGES = setOf(
     "com.tencent.wetype.plugin.hld.view.settingkeyboard.S10SettingPlusModeOpenView",
     "com.tencent.wetype.plugin.hld.view.settingkeyboard.S10SettingOfflineVoiceGuideView"
 )
+
+internal fun isWeTypeOverlayKeyboard(className: String) = className in OVERLAY_KEYBOARDS
 
 /**
  * Transparent skins remove the host's opaque occlusion. Restore that occlusion at
@@ -185,7 +188,7 @@ internal object WeTypeOverlayCompositor {
             val left = offsetX + view.left
             val top = offsetY + view.top
             val role = when {
-                name in OVERLAY_KEYBOARDS -> WeTypeLayerRole.OverlayKeyboard
+                isWeTypeOverlayKeyboard(name) -> WeTypeLayerRole.OverlayKeyboard
                 name == CANDIDATE_VIEW -> WeTypeLayerRole.Candidate
                 candidateOwner != null && view.id in settingsChromeIds ->
                     WeTypeLayerRole.SettingsChrome

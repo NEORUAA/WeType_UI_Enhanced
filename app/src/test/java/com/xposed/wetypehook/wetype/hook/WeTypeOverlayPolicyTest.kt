@@ -162,6 +162,23 @@ class WeTypeOverlayPolicyTest {
         WeTypeLayerSnapshot(id, role, ancestors, shown, owner, bounds = bounds)
 
     @Test
+    fun linkedDeviceImagePreviewCoversKeysAndRestoresThemOnDismissal() {
+        val keyboard = "com.tencent.wetype.plugin.hld.keyboard."
+        assertTrue(isWeTypeOverlayKeyboard("${keyboard}S33ImagePreviewKeyboard"))
+        assertFalse(isWeTypeOverlayKeyboard("${keyboard}selfdraw.S1ChineseT9Keyboard"))
+
+        val bar = layer(1, WeTypeLayerRole.Candidate, bounds = WeTypeLayerBounds(0, 0, 800, 120))
+        val area = WeTypeLayerBounds(0, 120, 800, 640)
+        val keys = layer(2, WeTypeLayerRole.Keyboard, bounds = area)
+        val preview = layer(3, WeTypeLayerRole.OverlayKeyboard, bounds = area)
+        fun masks(panel: WeTypeLayerSnapshot) = resolveWeTypeDrawAlphas(listOf(bar, keys, panel), null)
+
+        assertEquals(mapOf(2 to 0), masks(preview))
+        assertEquals(mapOf(2 to 128), masks(preview.copy(opacity = 0.5f)))
+        assertEquals(emptyMap<Int, Int>(), masks(preview.copy(rendered = false)))
+    }
+
+    @Test
     fun emojiAndSettingsOccludeBothKeysAndCandidateThroughoutExit() {
         val keys = layer(1, WeTypeLayerRole.Keyboard)
         val candidate = layer(2, WeTypeLayerRole.Candidate)
